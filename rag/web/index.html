@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Опросники · RAG</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="layers" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+  <symbol id="up" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M3 15v5h18v-5"/></symbol>
+  <symbol id="lens" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+  <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></symbol>
+</svg>
+<header><div class="wrap bar">
+  <div class="brand"><svg><use href="#layers"/></svg>Опросники <span>RAG</span></div>
+  <button id="model" class="plain" title="Проверить подключение к модели">
+    <i></i><span>EmbeddingGemma 300M QAT</span><svg><use href="#refresh"/></svg>
+  </button>
+</div></header>
+<div class="wrap layout">
+  <aside>
+    <section>
+      <div class="row"><h2>Файлы <small id="fileCount"></small></h2>
+        <button class="plain link" id="all" hidden>Выбрать все</button>
+      </div>
+      <input id="files" type="file" accept=".json,application/json" multiple hidden>
+      <button id="upload"><svg><use href="#up"/></svg>Загрузить JSON</button>
+      <div id="filesList"></div>
+      <div id="uploadNote" role="status"></div>
+    </section>
+    <form id="params">
+      <h2>Векторизация</h2>
+      <div class="pair">
+        <label>Размер чанка<input id="size" type="number" min="32" max="4000" required></label>
+        <label>Перекрытие<input id="overlap" type="number" min="0" max="3999" required></label>
+      </div>
+      <div class="hint">В символах, в пределах одного ответа</div>
+      <label>Разбиение
+        <select id="split">
+          <option value="natural">По абзацам и словам</option>
+          <option value="fixed">Строго по размеру</option>
+        </select>
+      </label>
+      <details><summary>Дополнительно</summary>
+        <label>Чанков в запросе<input id="batch" type="number" min="1" max="64" required></label>
+        <label>Локальный API<input id="url" type="url" required spellcheck="false"></label>
+        <span class="hint" id="modelId"></span>
+      </details>
+      <button class="primary" id="index" disabled><svg><use href="#layers"/></svg><span>Векторизовать</span></button>
+      <progress id="progress" hidden></progress>
+      <div id="job" role="status"></div>
+    </form>
+  </aside>
+  <main>
+    <div class="row title">
+      <h1>Чанки <small id="count"></small></h1>
+      <select id="filter" aria-label="Фильтр по опроснику"><option value="0">Все опросники</option></select>
+    </div>
+    <form id="search">
+      <div class="searchLine">
+        <svg><use href="#lens"/></svg>
+        <input type="search" maxlength="2000" id="query" placeholder="Введите ключевые слова" aria-label="Запрос">
+        <button class="primary">Найти</button>
+      </div>
+      <div class="modes">
+        <label><input type="radio" name="mode" value="words" checked>Все слова</label>
+        <label><input type="radio" name="mode" value="phrase">Точная фраза</label>
+        <label><input type="radio" name="mode" value="semantic">По смыслу</label>
+      </div>
+    </form>
+    <div id="results" aria-live="polite"></div>
+    <nav hidden><button id="prev">Назад</button><span id="page"></span><button id="next">Далее</button></nav>
+  </main>
+</div>
+<template id="card">
+  <article>
+    <div class="meta"><strong></strong><span class="file"></span><span class="number"></span><span class="score"></span></div>
+    <div class="extract"></div>
+    <div class="row"><button class="plain expand"></button>
+      <a>К ответу<svg><use href="#arrow"/></svg></a>
+    </div>
+  </article>
+</template>
+<dialog>
+  <div class="dialogBar row">
+    <div><h2 id="answerTitle"></h2><div class="hint" id="location"></div></div>
+    <button id="dismiss" class="plain" aria-label="Закрыть"><svg><use href="#close"/></svg></button>
+  </div>
+  <div id="reader">
+    <div id="question"></div>
+    <div id="full"></div>
+  </div>
+</dialog>
+</body>
+</html>
