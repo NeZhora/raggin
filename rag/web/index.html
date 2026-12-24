@@ -65,9 +65,11 @@
         <option value="classify">Сходство по чанкам</option>
       </select>
       <div id="strategyOptions">
-        <label for="strategyModel">Локальная языковая модель</label>
-        <input id="strategyModel" required spellcheck="false">
-        <span class="hint">Каждый ответ оценивается целиком. При недостатке оснований — «Нейтрально».</span>
+        <label for="strategyThreshold">Мин. косинусное сходство</label>
+        <input type="number" id="strategyThreshold" min="0" max="1" step="any" required>
+        <label for="strategyGap">Мин. отрыв от второго места</label>
+        <input type="number" id="strategyGap" min="0" max="2" step="any" required>
+        <span class="hint">При слабом сходстве или спорном результате — «Нейтрально». Если индекса нет, он создастся с настройками по умолчанию.</span>
       </div>
       <div id="embeddingOptions" hidden>
       <label for="basisThreshold">Мин. сходство с эталоном</label>
@@ -86,9 +88,9 @@
       </div>
       <p id="classificationSummary" role="status"></p>
       <div id="strategyView">
-        <p class="hint">Симметрия относится к выбранным ходам игроков. Нажмите на метку, чтобы открыть подтверждающий фрагмент.</p>
+        <p class="hint">Для каждой оси указаны максимальное сходство и отрыв от второго места. Номер открывает весь ответ, метка — чанк, ближайший к лидирующему эталону.</p>
         <div class="tableScroll"><table>
-          <thead><tr><th>Ответ</th><th>Симметрия ходов</th><th>Тип рассуждения</th><th>Основания</th></tr></thead>
+          <thead><tr><th>Ответ</th><th>Симметрия ходов</th><th>Тип рассуждения</th><th>Все сходства</th></tr></thead>
           <tbody id="strategyRows"></tbody>
         </table></div>
       </div>

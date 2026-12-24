@@ -27,7 +27,8 @@ def run_job(docs, cfg, operation):
                     job.update(name=doc["name"], current=n, done=done, total=total)
             try:
                 if operation == "strategies":
-                    rag.analyze_strategies(doc["id"], cfg["url"], cfg["model"], report)
+                    prototypes = rag.analyze_strategies(doc["id"], cfg["url"], report,
+                                                        cfg["threshold"], cfg["min_gap"], prototypes)
                 elif operation == "classify":
                     prototypes = rag.classify_document(doc["id"], cfg["url"], report, prototypes,
                                                        cfg["threshold"])
@@ -47,7 +48,8 @@ def api(path, body):
         with job_lock:
             state = {**job, "errors": list(job.get("errors", []))}
         return dict(documents=rag.documents(), job=state, model=rag.MODEL, defaults=rag.DEFAULTS,
-                    basis_threshold=rag.BASIS_THRESHOLD, strategy_model=strategy.MODEL)
+                    basis_threshold=rag.BASIS_THRESHOLD, strategy_threshold=strategy.THRESHOLD,
+                    strategy_gap=strategy.MIN_GAP)
     if path == "/api/model":
         cfg = rag.settings(body)
         return dict(online=any(m.get("id") == rag.MODEL for m in rag.call_model(cfg["url"])["data"]))
@@ -61,7 +63,8 @@ def api(path, body):
         operation = path.rsplit("/", 1)[1]
         cfg = rag.settings(body)
         if operation == "strategies":
-            cfg["model"] = str(body.get("model", "")).strip() or strategy.MODEL
+            cfg["threshold"] = rag.check_threshold(body.get("threshold", strategy.THRESHOLD), 0, 1)
+            cfg["min_gap"] = rag.check_threshold(body.get("min_gap", strategy.MIN_GAP), 0, 2)
         if operation == "classify":
             cfg["threshold"] = rag.check_threshold(body.get("threshold", rag.BASIS_THRESHOLD), 0, 1)
         ids = body.get("ids")

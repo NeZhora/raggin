@@ -82,7 +82,7 @@ body:has(dialog[open]){overflow:hidden}
 #basisPanel{border-top:1px solid var(--line);border-bottom:0}
 #basisPanel label{display:block;margin-top:12px;font-size:13px}
 #basisPanel button{width:100%;margin-top:10px}
-#basisThreshold,#strategyModel{width:100%;padding:8px 10px;margin-top:6px}
+#basisThreshold,#strategyThreshold,#strategyGap{width:100%;padding:8px 10px;margin-top:6px}
 #strategyRows td{font-size:14px;color:var(--muted)}
 #strategyRows td a{font-weight:500}
 #similarityField input{width:88px;height:34px;padding:4px 8px}
@@ -126,3 +126,6 @@ body:has(dialog[open]){overflow:hidden}
 #classification tr:hover {background:#f5faf9}
 #classification td details[open] a {margin-top:8px}
 #classification td:last-child summary {color:var(--muted)}
+
+#strategyRows small{display:block;margin-top:4px;font-variant-numeric:tabular-nums}
+#strategyRows details div{margin:6px 0;white-space:normal}

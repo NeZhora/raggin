@@ -4,8 +4,7 @@ const selected = new Set();
 const directions = {best_response:"Лучший ответ", nash:"Нэш", pareto:"Парето", undefined:"Нейтрально"};
 const strategyNames = {
   equal:"Симметрично", different:"Асимметрично", neutral:"Нейтрально",
-  response:"Лучший ответ (BR)", nash:"Равновесие Нэша",
-  opponent:"Ход оппонента", check:"Проверка равновесия"
+  response:"Лучший ответ (BR)", nash:"Равновесие Нэша"
 };
 const percent = value => (value * 100).toLocaleString("ru", {maximumFractionDigits:1}) + "%";
 let tableRequest = 0;
@@ -127,7 +126,8 @@ async function sync(first = false) {
       for (const key in state.defaults) $("#" + key).value = cfg[key];
       $("#modelId").textContent = state.model;
       $("#basisThreshold").value = state.basis_threshold;
-      $("#strategyModel").value = state.strategy_model;
+      $("#strategyThreshold").value = state.strategy_threshold;
+      $("#strategyGap").value = state.strategy_gap;
       docs.filter(d => !d.chunks || docs.length === 1).forEach(d => selected.add(d.id));
       checkModel();
       readAnswer();
@@ -328,7 +328,8 @@ function strategyTable(data) {
   const tbody = $("#strategyRows");
   tbody.replaceChildren();
   const done = data.answers.filter(a => a.result).length;
-  const model = data.model ? " · " + data.model : " · Запустите классификацию";
+  const params = data.answers.find(a => a.result)?.result;
+  const model = params ? " · " + data.model + " · Порог " + params.threshold + " · Отрыв " + params.min_gap : " · Запустите классификацию";
   notify("#classificationSummary", data.name + " · Обработано " + done + " из " + data.answers.length + model);
   for (const answer of data.answers) {
     const row = tbody.insertRow();
@@ -342,28 +343,28 @@ function strategyTable(data) {
       cell.textContent = "Ожидает классификации";
       continue;
     }
-    for (const key of [result.symmetry, result.reasoning]) {
-      const cell = row.insertCell();
-      const proof = result.evidence[key];
-      if (proof) cell.append(chunkLink(answer, proof, strategyNames[key]));
-      else cell.textContent = strategyNames.neutral;
-    }
-    const cell = row.insertCell();
-    const proofs = Object.entries(result.evidence);
-    if (!proofs.length) {
-      cell.textContent = "Недостаточно данных";
-      continue;
-    }
     const details = document.createElement("details");
     const summary = document.createElement("summary");
-    summary.textContent = "Показать";
+    summary.textContent = "Сравнить";
     details.append(summary);
-    for (const [key, proof] of proofs) {
-      const link = chunkLink(answer, proof, strategyNames[key]);
-      link.title = proof.text;
-      details.append(link);
+    for (const [axis, title] of [["symmetry", "Ходы"], ["reasoning", "Рассуждение"]]) {
+      const d = result.axes[axis];
+      const cell = row.insertCell();
+      const stats = document.createElement("small");
+      const why = {weak:"Ниже порога", close:"Малый отрыв", nearest:"Ближайший эталон"};
+      stats.textContent = d.scores[d.nearest].toFixed(4) + " · Δ " + d.gap.toFixed(4) +
+        " · " + why[d.reason];
+      cell.append(chunkLink(answer, d.fragment, strategyNames[d.label]), stats);
+      const group = document.createElement("div");
+      const heading = document.createElement("strong");
+      heading.textContent = title;
+      group.append(heading);
+      for (const [key, value] of Object.entries(d.scores).sort((a,b) => b[1]-a[1])) {
+        group.append(document.createElement("br"), strategyNames[key] + " " + value.toFixed(5));
+      }
+      details.append(group);
     }
-    cell.append(details);
+    row.insertCell().append(details);
   }
 }
 
@@ -443,10 +444,13 @@ $("#backToSearch").onclick = () => {
 $("#classify").onclick = async () => {
   const method = $("#method").value;
   const byAnswer = method === "strategies";
-  if (!$(byAnswer ? "#strategyModel" : "#basisThreshold").reportValidity()) return;
+  const fields = byAnswer ? ["#strategyThreshold", "#strategyGap"] : ["#basisThreshold"];
+  if (!fields.every(id => $(id).reportValidity())) return;
   $("#classify").disabled = true;
   try {
-    const options = byAnswer ? {model:$("#strategyModel").value} : {threshold:$("#basisThreshold").valueAsNumber};
+    const options = byAnswer ? {
+      threshold:$("#strategyThreshold").valueAsNumber, min_gap:$("#strategyGap").valueAsNumber
+    } : {threshold:$("#basisThreshold").valueAsNumber};
     await api(method, {url: config().url, ids: [+$("#classificationDoc").value], ...options});
     running = true;
     await sync();

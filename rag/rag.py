@@ -163,12 +163,12 @@ def spans(body, size, overlap, split):
         start = stop - overlap
 
 
-def call_model(url, payload=None, *, chat=False):
+def call_model(url, payload=None):
     parts = urlsplit(url)
     conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=120 if payload else 4)
     try:
         if payload:
-            path = "/v1/chat/completions" if chat else "/v1/embeddings"
+            path = "/v1/embeddings"
             conn.request("POST", path, json.dumps(payload).encode(),
                          {"Content-Type": "application/json"})
         else:
@@ -178,7 +178,7 @@ def call_model(url, payload=None, *, chat=False):
         if response.status != 200:
             raise ValueError(f"API модели, HTTP {response.status}. {raw[:350].decode('utf8','replace')}")
         data = json.loads(raw)
-        key = "choices" if chat else "data"
+        key = "data"
         if not isinstance(data, dict) or not isinstance(data.get(key), list):
             raise ValueError(f"API не вернул список {key}. Проверьте сервер модели.")
         return data
@@ -227,6 +227,7 @@ def index_document(doc, cfg, report):
         report(len(packed), len(chunks))
     # Replace a document only after all batches have succeeded.
     with database() as db:
+        db.execute("DELETE FROM strategy_results WHERE answer IN (SELECT id FROM answers WHERE doc=?)", (doc,))
         db.execute("DELETE FROM chunks WHERE answer IN (SELECT id FROM answers WHERE doc=?)", (doc,))
         db.executemany("INSERT INTO chunks VALUES(?,?,?,?,?,?)",
                        ((*c, v) for c, v in zip(chunks, packed)))
@@ -256,11 +257,11 @@ def search(query="", mode="words", doc=0, page=1, limit=12, url=DEFAULTS["url"],
         sql += ", c.vector, d.settings"
     sql += """ FROM chunks c JOIN answers a ON c.answer=a.id JOIN documents d ON d.id=a.doc
                LEFT JOIN reasoning cl ON cl.answer=c.answer AND cl.num=c.num
-               LEFT JOIN strategy_results sr ON sr.answer=a.id
+               LEFT JOIN strategy_results sr ON sr.answer=a.id AND sr.model=?
                WHERE (?=0 OR d.id=?) ORDER BY d.id DESC, a.pos, c.num"""
     matches = []
     with database() as db:
-        for row in db.execute(sql, (doc, doc)):
+        for row in db.execute(sql, (MODEL, doc, doc)):
             if vec:
                 blob = row["vector"]
                 if len(blob) != len(vec)*4 or json.loads(row["settings"])["model"] != MODEL:
@@ -355,11 +356,9 @@ def classify_document(doc, url, report, prototypes=None, threshold=BASIS_THRESHO
     return prototypes
 
 
-def answer_basis(chunks):
-    if not chunks or any(c["basis"] is None for c in chunks):
-        return None
+def chunk_weights(chunks):
     # Split each overlap at its midpoint so every covered character counts once.
-    totals = dict.fromkeys(DIRECTIONS, 0.0)
+    weights = []
     left = chunks[0]["start"]
     for i, chunk in enumerate(chunks):
         right = chunk["stop"]
@@ -367,9 +366,18 @@ def answer_basis(chunks):
             next_start = chunks[i+1]["start"]
             right = min(right, (right + next_start) // 2)
         length = right - max(left, chunk["start"])
+        weights.append(length)
+        left = right
+    return weights
+
+
+def answer_basis(chunks):
+    if not chunks or any(c["basis"] is None for c in chunks):
+        return None
+    totals = dict.fromkeys(DIRECTIONS, 0.0)
+    for chunk, length in zip(chunks, chunk_weights(chunks)):
         for key in DIRECTIONS:
             totals[key] += length * chunk["basis"][key]
-        left = right
     total = sum(totals.values())
     return {key: value / total for key, value in totals.items()}
 
@@ -401,31 +409,46 @@ def classification(doc):
     return dict(name=name[0], answers=list(answers.values()), threshold=threshold)
 
 
-def analyze_strategies(doc, url, model, report):
+def analyze_strategies(doc, url, report, threshold=strategy.THRESHOLD,
+                       min_gap=strategy.MIN_GAP, centers=None):
+    check_threshold(threshold, 0, 1)
+    check_threshold(min_gap, 0, 2)
     with database() as db:
-        rows = db.execute("SELECT id,label,body FROM answers WHERE doc=? ORDER BY pos",
-                          (doc,)).fetchall()
-    if not rows:
+        row = db.execute("SELECT settings FROM documents WHERE id=?", (doc,)).fetchone()
+    if not row:
         raise ValueError("Опросник не найден.")
-    report(0, len(rows))
+    if not row[0]:
+        index_document(doc, settings({"url": url}), report)
+    elif json.loads(row[0])["model"] != MODEL:
+        raise ValueError("Модель индекса изменилась. Повторите векторизацию.")
+    groups = {}
+    with database() as db:
+        for answer, start, stop, blob in db.execute("""
+                SELECT a.id,c.start,c.stop,c.vector FROM answers a
+                LEFT JOIN chunks c ON c.answer=a.id WHERE a.doc=? ORDER BY a.pos,c.num""", (doc,)):
+            if not blob:
+                raise ValueError("Неполный индекс. Повторите векторизацию.")
+            vector = struct.unpack(f"<{len(blob)//4}f", blob)
+            groups.setdefault(answer, []).append(dict(start=start, stop=stop, vector=vector))
+    report(0, len(groups))
+    if centers is None:
+        centers = strategy.centroids(lambda texts: embed(url, texts))
     results = []
-    for answer, label, text in rows:
-        try:
-            result = strategy.assess(text, url, model, call_model)
-        except (KeyError, IndexError, ValueError, TypeError) as exc:
-            raise ValueError(f"Ответ {label}. Ошибка классификации {model}. {exc}") from exc
-        results.append((answer, model, json.dumps(result, ensure_ascii=False)))
-        report(len(results), len(rows))
+    for answer, chunks in groups.items():
+        result = strategy.assess(chunks, chunk_weights(chunks), centers, threshold, min_gap)
+        results.append((answer, MODEL, json.dumps(result, ensure_ascii=False)))
+        report(len(results), len(groups))
     with database() as db:
         db.executemany("INSERT OR REPLACE INTO strategy_results VALUES (?,?,?)", results)
+    return centers
 
 
 def strategy_table(doc):
     with database() as db:
         rows = db.execute("""SELECT d.name,a.id,a.label,a.pos,a.question,length(a.body) AS size,
                                     s.model,s.result FROM documents d JOIN answers a ON a.doc=d.id
-                             LEFT JOIN strategy_results s ON s.answer=a.id
-                             WHERE d.id=? ORDER BY a.pos""", (doc,)).fetchall()
+                             LEFT JOIN strategy_results s ON s.answer=a.id AND s.model=?
+                             WHERE d.id=? ORDER BY a.pos""", (MODEL, doc)).fetchall()
     if not rows:
         raise ValueError("Опросник не найден.")
     return dict(name=rows[0]["name"], model=rows[0]["model"],
