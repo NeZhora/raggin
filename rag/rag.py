@@ -44,6 +44,10 @@ def init():
                 answer INTEGER REFERENCES answers ON DELETE CASCADE, num INTEGER,
                 start INTEGER, stop INTEGER, body TEXT, vector BLOB,
                 PRIMARY KEY(answer,num));
+            CREATE TABLE IF NOT EXISTS chunk_labels(
+                answer INTEGER, num INTEGER, label INTEGER NOT NULL CHECK(label IN (-1,1)),
+                PRIMARY KEY(answer,num),
+                FOREIGN KEY(answer,num) REFERENCES chunks(answer,num) ON DELETE CASCADE);
         """)
 
 
@@ -232,10 +236,11 @@ def search(query="", mode="words", doc=0, page=1, limit=12, url=DEFAULTS["url"])
     terms = query.casefold().split() if mode == "words" else [query.casefold()]
     vec = embed(settings({"url": url})["url"], [query])[0] if mode == "semantic" and query else None
     sql = """SELECT d.id AS doc, d.name, a.id AS answer, a.pos, a.label,
-                    c.num, c.start, c.stop, c.body"""
+                    c.num, c.start, c.stop, c.body, cl.label AS cooperation"""
     if vec:
         sql += ", c.vector, d.settings"
     sql += """ FROM chunks c JOIN answers a ON c.answer=a.id JOIN documents d ON d.id=a.doc
+               LEFT JOIN chunk_labels cl ON cl.answer=c.answer AND cl.num=c.num
                WHERE (?=0 OR d.id=?) ORDER BY d.id DESC, a.pos, c.num"""
     matches = []
     with database() as db:
@@ -259,6 +264,73 @@ def search(query="", mode="words", doc=0, page=1, limit=12, url=DEFAULTS["url"])
         matches.sort(key=lambda r: -r["score"])
     start = (page-1)*limit
     return dict(total=len(matches), items=matches[start:start+limit])
+
+
+COOPERATION_EXAMPLES = {
+    -1: (
+        "Игроки договариваются и координируют свои действия для общего выигрыша.",
+        "Выбираю сотрудничество, соблюдаю договор и делю выигрыш с партнёром.",
+        "Кооперативный оптимум: каждый ограничивает кладку, чтобы повысить суммарный выигрыш.",
+        "Совместная стратегия, взаимная выгода и обязательства поддерживают сотрудничество.",
+    ),
+    1: (
+        "Каждый игрок независимо максимизирует собственный выигрыш, выбирая наилучший ответ.",
+        "Я отклоняюсь от договорённости ради личной выгоды, даже если партнёр проиграет.",
+        "Некооперативное равновесие Нэша: игроки действуют самостоятельно в личных интересах.",
+        "Соперник и я конкурируем за ресурс без согласования действий или обязательств.",
+    ),
+}
+
+
+def classify_document(doc, url, report, prototypes=None):
+    with database() as db:
+        rows = db.execute("""SELECT c.answer,c.num,c.vector FROM chunks c
+                             JOIN answers a ON a.id=c.answer WHERE a.doc=?
+                             ORDER BY a.pos,c.num""", (doc,)).fetchall()
+    if not rows:
+        raise ValueError("Сначала векторизуйте опросник.")
+    report(0, len(rows))
+    if prototypes is None:
+        examples = [*COOPERATION_EXAMPLES[-1], *COOPERATION_EXAMPLES[1]]
+        prototypes = embed(url, examples)
+    midpoint = len(COOPERATION_EXAMPLES[-1])
+    # Difference between the two classes' mean cosine similarities.
+    axis = [sum(v[:midpoint])/midpoint - sum(v[midpoint:])/(len(v)-midpoint)
+            for v in zip(*prototypes)]
+    labels = []
+    for answer, num, blob in rows:
+        if len(blob) != 4 * len(axis):
+            raise ValueError("Размерность индекса отличается от размерности модели.")
+        vector = struct.unpack(f"<{len(axis)}f", blob)
+        score = sum(x*y for x,y in zip(vector, axis))
+        labels.append((answer, num, -1 if score >= 0 else 1))
+    with database() as db:
+        db.executemany("""INSERT INTO chunk_labels(answer,num,label) VALUES(?,?,?)
+                          ON CONFLICT(answer,num) DO UPDATE SET label=excluded.label""", labels)
+    report(len(rows), len(rows))
+    return prototypes
+
+
+def classification(doc):
+    with database() as db:
+        name = db.execute("SELECT name FROM documents WHERE id=?", (doc,)).fetchone()
+        if not name:
+            raise ValueError("Опросник не найден.")
+        rows = db.execute("""
+            SELECT a.id,a.pos,a.label,a.question,c.num,c.start,c.stop,cl.label AS vote
+            FROM answers a LEFT JOIN chunks c ON a.id=c.answer
+            LEFT JOIN chunk_labels cl ON cl.answer=c.answer AND cl.num=c.num
+            WHERE a.doc=? ORDER BY a.pos,c.num""", (doc,))
+        answers = {}
+        for row in rows:
+            item = answers.setdefault(row["id"], dict(id=row["id"], pos=row["pos"],
+                                      label=row["label"], question=row["question"], chunks=[]))
+            if row["num"] is not None:
+                item["chunks"].append({key: row[key] for key in ("num","start","stop","vote")})
+    for item in answers.values():
+        votes = [c["vote"] for c in item["chunks"]]
+        item["score"] = sum(votes) if votes and None not in votes else None
+    return dict(name=name[0], answers=list(answers.values()))
 
 
 def get_answer(answer):

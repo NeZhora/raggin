@@ -79,6 +79,18 @@ body:has(dialog[open]){overflow:hidden}
 #question{background:#f1f5f6;padding:16px;border-radius:7px;margin-bottom:24px;color:#40535c}
 #question:empty{display:none}
 #selection{background:#d4f5eb}
+#cooperationPanel{border-top:1px solid var(--line);border-bottom:0}
+#cooperationPanel label{display:block;margin-top:12px;font-size:13px}
+#cooperationPanel button{width:100%;margin-top:10px}
+#classification{background:white;border:1px solid var(--line);border-radius:11px}
+#classification .row{flex-wrap:wrap}
+.tableScroll{overflow:auto;margin-top:16px}
+#classification table{border-collapse:collapse;width:100%;font-size:14px}
+#classification th,#classification td{text-align:left;padding:9px;border-bottom:1px solid var(--line)}
+#classification th{vertical-align:bottom}
+#classification td{vertical-align:top}
+#classification td a{justify-content:flex-start;min-height:0}
+#classification td summary{margin:0}
 @media(max-width:940px){
   .layout{gap:20px;grid-template-columns:265px minmax(0,1fr)}
   .wrap{padding-inline:18px}

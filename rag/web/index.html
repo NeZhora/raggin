@@ -55,8 +55,28 @@
       <progress id="progress" hidden></progress>
       <div id="job" role="status"></div>
     </form>
+    <section id="cooperationPanel">
+      <h2>Кооперация</h2>
+      <label for="classificationDoc">Опросник</label>
+      <select id="classificationDoc"></select>
+      <button id="classify" class="primary" disabled>Классифицировать ответы</button>
+      <button id="showClassification" disabled>Таблица опросника</button>
+    </section>
   </aside>
   <main>
+    <section id="classification" hidden>
+      <div class="row">
+        <h1>Классификация ответов</h1>
+        <button type="button" id="backToSearch">К поиску</button>
+      </div>
+      <p id="classificationSummary" role="status"></p>
+      <p class="hint">Чанк получает −1 или +1 по сходству с примерами. Сумма по ответу определяет класс, 0 означает ничью.</p>
+      <div class="tableScroll"><table>
+        <thead><tr><th>Ответ</th><th>Кооперация (−1)</th><th>Некооперация (+1)</th><th>Сумма</th><th>Класс</th></tr></thead>
+        <tbody id="classificationRows"></tbody>
+      </table></div>
+    </section>
+    <div id="searchView">
     <div class="row title">
       <h1>Чанки <small id="count"></small></h1>
       <select id="filter" aria-label="Фильтр по опроснику"><option value="0">Все опросники</option></select>
@@ -75,6 +95,7 @@
     </form>
     <div id="results" aria-live="polite"></div>
     <nav hidden><button id="prev">Назад</button><span id="page"></span><button id="next">Далее</button></nav>
+    </div>
   </main>
 </div>
 <template id="card">

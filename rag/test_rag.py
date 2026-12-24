@@ -122,6 +122,21 @@ class Tests(unittest.TestCase):
             rag.index_document(doc, rag.DEFAULTS, lambda *_: None)
         verify_chunks(self, items)
 
+    def test_classification_tie_and_reindex(self):
+        doc = rag.upload("test.json", document("А" * 32 + "Б" * 32, "Кооперация"))["id"]
+        cfg = rag.settings(dict(size=32, overlap=0, split="fixed"))
+        self.assertIsNone(rag.classification(doc)["answers"][0]["score"])
+        with patch.object(rag, "embed", return_value=[[1,0], [0,1], [1,0]]):
+            rag.index_document(doc, cfg, lambda *_: None)
+            rag.classify_document(doc, cfg["url"], lambda *_: None,
+                                  [[1,0]] * 4 + [[0,1]] * 4)
+            first, second = rag.classification(doc)["answers"]
+            self.assertEqual([c["vote"] for c in first["chunks"]], [-1,1])
+            self.assertEqual([first["score"], second["score"]], [0,-1])
+            self.assertEqual(rag.search("Б")["items"][0]["cooperation"], 1)
+            rag.index_document(doc, cfg, lambda *_: None)
+        self.assertIsNone(rag.classification(doc)["answers"][0]["score"])
+
 
 def verify_chunks(test, items):
     with rag.database() as db:

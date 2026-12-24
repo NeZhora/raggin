@@ -50,6 +50,9 @@ function updateSelection() {
       (docs.length > 1 ? " (" + selected.size + ")" : "");
   $("#all").hidden = docs.length < 2;
   $("#all").textContent = selected.size === docs.length ? "Снять выбор" : "Выбрать все";
+  const chosen = docs.find(doc => doc.id === +$("#classificationDoc").value);
+  $("#classify").disabled = running || !chosen?.chunks;
+  $("#showClassification").disabled = !chosen;
 }
 
 function displayName(id, name) {
@@ -89,6 +92,10 @@ function renderFiles() {
   }
   filter.value = old;
   if (!filter.value) filter.value = "0";
+  const classificationDoc = $("#classificationDoc");
+  const previous = classificationDoc.value;
+  classificationDoc.replaceChildren(...docs.map(doc => new Option(displayName(doc.id, doc.name), doc.id)));
+  if (docs.some(doc => doc.id === +previous)) classificationDoc.value = previous;
   updateSelection();
 }
 
@@ -125,9 +132,11 @@ async function sync(first = false) {
       notify("#job", job.current + "/" + job.count + " · " + job.name + " · " + job.done + " из " + job.total);
       timer = setTimeout(() => sync(), 500);
     } else if (finished || job.errors.length) {
-      notify("#job", job.errors.length ? job.errors.join("\n") : "Векторизация завершена.", !!job.errors.length);
+      const complete = job.operation === "classify" ? "Классификация завершена." : "Векторизация завершена.";
+      notify("#job", job.errors.length ? job.errors.join("\n") : complete, !!job.errors.length);
     }
     if (first || finished) search(1);
+    if (finished && !$("#classification").hidden) showClassification();
   } catch (e) {
     notify("#job", e.message, true);
     if (running) timer = setTimeout(() => sync(first), 2000);
@@ -206,6 +215,12 @@ function card(item, terms) {
   el.querySelector(".file").textContent = displayName(item.doc, item.name);
   el.querySelector(".number").textContent = "Чанк " + item.num + " · " + (item.stop - item.start) + " зн.";
   if (item.score !== null) el.querySelector(".score").textContent = "cos " + item.score.toFixed(3);
+  if (item.cooperation != null) {
+    const badge = document.createElement("span");
+    badge.className = "score";
+    badge.textContent = item.cooperation < 0 ? "−1 · Кооперация" : "+1 · Некооперация";
+    el.querySelector(".meta").append(badge);
+  }
   el.querySelector("a").href = "#answer/" + [item.answer, item.start, item.stop].join("/");
   const expand = el.querySelector(".expand");
   const text = item.body.trim();
@@ -277,6 +292,79 @@ $(".modes").onchange = () => {
 for (const [id, delta] of [["#next", 1], ["#prev", -1]]) {
   $(id).onclick = () => { search(page + delta); $("main").scrollIntoView(); };
 }
+
+function chunkLink(answer, chunk, label) {
+  const link = document.createElement("a");
+  link.href = "#answer/" + [answer.id, chunk.start, chunk.stop].join("/");
+  link.textContent = label;
+  return link;
+}
+
+async function showClassification() {
+  const doc = +$("#classificationDoc").value;
+  if (!doc) return;
+  $("#searchView").hidden = true;
+  $("#classification").hidden = false;
+  const tbody = $("#classificationRows");
+  tbody.replaceChildren();
+  notify("#classificationSummary", "Загрузка таблицы…");
+  try {
+    const data = await api("classification", {doc});
+    if (doc !== +$("#classificationDoc").value) return;
+    const classified = data.answers.filter(answer => answer.score !== null).length;
+    notify("#classificationSummary", data.name + " · Классифицировано " + classified + " из " + data.answers.length);
+    for (const answer of data.answers) {
+      const row = tbody.insertRow();
+      const title = row.insertCell();
+      title.textContent = answer.label;
+      title.title = answer.question;
+      if (answer.chunks.length) {
+        title.replaceChildren(chunkLink(answer, answer.chunks[0], answer.label));
+      }
+      for (const vote of [-1, 1]) {
+        const cell = row.insertCell();
+        const chunks = answer.chunks.filter(chunk => chunk.vote === vote);
+        if (!chunks.length) {
+          cell.textContent = "0";
+          continue;
+        }
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = chunks.length + " · чанки";
+        details.append(summary, ...chunks.map(chunk => chunkLink(answer, chunk, "Чанк " + chunk.num)));
+        cell.append(details);
+      }
+      const score = answer.score;
+      row.insertCell().textContent = score === null ? "—" : score > 0 ? "+" + score : String(score);
+      row.insertCell().textContent = score === null ? "Нет меток" :
+        score < 0 ? "Кооперативный" : score > 0 ? "Некооперативный" : "Ничья";
+    }
+  } catch (err) {
+    notify("#classificationSummary", err.message, true);
+  }
+}
+
+$("#showClassification").onclick = showClassification;
+$("#classificationDoc").onchange = () => {
+  updateSelection();
+  if (!$("#classification").hidden) showClassification();
+};
+$("#backToSearch").onclick = () => {
+  $("#classification").hidden = true;
+  $("#searchView").hidden = false;
+};
+$("#classify").onclick = async () => {
+  $("#classify").disabled = true;
+  try {
+    await api("classify", {url: config().url, ids: [+$("#classificationDoc").value]});
+    running = true;
+    await sync();
+    await showClassification();
+  } catch (err) {
+    notify("#job", err.message, true);
+    updateSelection();
+  }
+};
 
 const dialog = $("dialog");
 async function readAnswer() {

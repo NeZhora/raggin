@@ -17,14 +17,18 @@ job_lock = threading.Lock()
 job = dict(running=False)
 
 
-def run_job(docs, cfg):
+def run_job(docs, cfg, operation):
+    prototypes = None
     try:
         for n, doc in enumerate(docs, 1):
             def report(done, total):
                 with job_lock:
                     job.update(name=doc["name"], current=n, done=done, total=total)
             try:
-                rag.index_document(doc["id"], cfg, report)
+                if operation == "classify":
+                    prototypes = rag.classify_document(doc["id"], cfg["url"], report, prototypes)
+                else:
+                    rag.index_document(doc["id"], cfg, report)
             except Exception as exc:
                 traceback.print_exc()
                 with job_lock:
@@ -44,7 +48,10 @@ def api(path, body):
         return dict(online=any(m.get("id") == rag.MODEL for m in rag.call_model(cfg["url"])["data"]))
     if path == "/api/upload":
         return rag.upload(body.get("name"), body.get("content"))
-    if path == "/api/index":
+    if path == "/api/classification":
+        return rag.classification(int(body["doc"]))
+    if path in ("/api/index", "/api/classify"):
+        operation = path.rsplit("/", 1)[1]
         cfg = rag.settings(body)
         ids = body.get("ids")
         if not isinstance(ids, list) or not ids or not all(type(i) is int for i in ids):
@@ -52,13 +59,15 @@ def api(path, body):
         docs = [d for d in rag.documents() if d["id"] in ids]
         if len(docs) != len(ids):
             raise ValueError("Обновите список опросников.")
+        if operation == "classify" and any(not d["chunks"] for d in docs):
+            raise ValueError("Сначала векторизуйте выбранные опросники.")
         with job_lock:
             if job["running"]:
-                raise ValueError("Векторизация уже идёт.")
+                raise ValueError("Дождитесь завершения текущей обработки.")
             job.clear()
-            job.update(running=True, count=len(docs), errors=[], current=1,
+            job.update(running=True, operation=operation, count=len(docs), errors=[], current=1,
                        name=docs[0]["name"], done=0, total=0)
-            threading.Thread(target=run_job, args=(docs, cfg), daemon=True).start()
+            threading.Thread(target=run_job, args=(docs, cfg, operation), daemon=True).start()
         return dict(started=True)
     if path == "/api/search":
         return rag.search(str(body.get("query", "")), body.get("mode", "words"),
