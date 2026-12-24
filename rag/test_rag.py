@@ -88,6 +88,8 @@ class Tests(unittest.TestCase):
             self.assertEqual(sent, [("Альфа 42 " * 10).rstrip()[i:i+40] for i in [0,30,60]]
                              + ["Бета 🎲", "Другое", "Бета"])
             self.assertEqual(rag.search("Бета", "semantic", doc, limit=1)["items"][0]["label"], "6а")
+            self.assertEqual(rag.search("Бета", "semantic", doc, min_similarity=1)["total"], 1)
+            self.assertEqual(rag.search("Бета", "semantic", doc, min_similarity=0)["total"], 4)
         self.assertEqual(rag.search("бЕтА")["total"], 2)
         self.assertEqual(rag.search("42 АЛЬФА", doc=doc)["total"], 3)
         self.assertEqual(rag.search("Альфа 42", mode="phrase", doc=other)["total"], 0)
@@ -131,9 +133,13 @@ class Tests(unittest.TestCase):
             rag.classify_document(doc, cfg["url"], lambda *_: None,
                                   [[1,0]] * 4 + [[0,1]] * 4)
             first, second = rag.classification(doc)["answers"]
-            self.assertEqual([c["vote"] for c in first["chunks"]], [-1,1])
-            self.assertEqual([first["score"], second["score"]], [0,-1])
-            self.assertEqual(rag.search("Б")["items"][0]["cooperation"], 1)
+            self.assertEqual([c["vote"] for c in first["chunks"]], [1,-1])
+            self.assertEqual([first["score"], second["score"]], [0,1])
+            self.assertEqual(rag.search("Б")["items"][0]["cooperation"], -1)
+            rag.classify_document(doc, cfg["url"], lambda *_: None,
+                                  [[1,0]] * 4 + [[0,1]] * 4, threshold=1)
+            self.assertEqual(rag.search("Б")["items"][0]["cooperation"], 0)
+            self.assertEqual(rag.classification(doc)["threshold"], 1)
             rag.index_document(doc, cfg, lambda *_: None)
         self.assertIsNone(rag.classification(doc)["answers"][0]["score"])
 

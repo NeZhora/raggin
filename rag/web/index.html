@@ -59,6 +59,9 @@
       <h2>Кооперация</h2>
       <label for="classificationDoc">Опросник</label>
       <select id="classificationDoc"></select>
+      <label for="neutralThreshold">Порог нейтральности</label>
+      <input type="number" id="neutralThreshold" min="0" max="2" step="any" value="0.01" required>
+      <span class="hint">Если разница сходства с классами по модулю не превышает порог, метка равна 0.</span>
       <button id="classify" class="primary" disabled>Классифицировать ответы</button>
       <button id="showClassification" disabled>Таблица опросника</button>
     </section>
@@ -70,9 +73,9 @@
         <button type="button" id="backToSearch">К поиску</button>
       </div>
       <p id="classificationSummary" role="status"></p>
-      <p class="hint">Чанк получает −1 или +1 по сходству с примерами. Сумма по ответу определяет класс, 0 означает ничью.</p>
+      <p class="hint">Сумма меток определяет класс ответа. При нулевой сумме ответ нейтральный.</p>
       <div class="tableScroll"><table>
-        <thead><tr><th>Ответ</th><th>Кооперация (−1)</th><th>Некооперация (+1)</th><th>Сумма</th><th>Класс</th></tr></thead>
+        <thead><tr><th>Ответ</th><th>Кооперация (+1)</th><th>Нейтрально (0)</th><th>Некооперация (−1)</th><th>Сумма</th><th>Класс</th></tr></thead>
         <tbody id="classificationRows"></tbody>
       </table></div>
     </section>
@@ -91,6 +94,9 @@
         <label><input type="radio" name="mode" value="words" checked>Все слова</label>
         <label><input type="radio" name="mode" value="phrase">Точная фраза</label>
         <label><input type="radio" name="mode" value="semantic">По смыслу</label>
+        <label id="similarityField" hidden>Мин. сходство
+          <input type="number" id="minSimilarity" min="-1" max="1" step="any" value="-1" required disabled>
+        </label>
       </div>
     </form>
     <div id="results" aria-live="polite"></div>

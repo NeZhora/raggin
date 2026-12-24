@@ -82,6 +82,9 @@ body:has(dialog[open]){overflow:hidden}
 #cooperationPanel{border-top:1px solid var(--line);border-bottom:0}
 #cooperationPanel label{display:block;margin-top:12px;font-size:13px}
 #cooperationPanel button{width:100%;margin-top:10px}
+#neutralThreshold{width:100%;padding:8px 10px;margin-top:6px}
+#similarityField input{width:88px;height:34px;padding:4px 8px}
+#classification th{overflow-wrap:anywhere}
 #classification{background:white;border:1px solid var(--line);border-radius:11px}
 #classification .row{flex-wrap:wrap}
 .tableScroll{overflow:auto;margin-top:16px}

@@ -218,7 +218,8 @@ function card(item, terms) {
   if (item.cooperation != null) {
     const badge = document.createElement("span");
     badge.className = "score";
-    badge.textContent = item.cooperation < 0 ? "−1 · Кооперация" : "+1 · Некооперация";
+    badge.textContent = item.cooperation > 0 ? "+1 · Кооперация" :
+      item.cooperation < 0 ? "−1 · Некооперация" : "0 · Нейтральный";
     el.querySelector(".meta").append(badge);
   }
   el.querySelector("a").href = "#answer/" + [item.answer, item.start, item.stop].join("/");
@@ -258,7 +259,8 @@ async function search(number) {
   list.textContent = "Поиск…";
   $("nav").hidden = true;
   try {
-    const result = await api("search", {query, mode, doc:+$("#filter").value,
+    const min_similarity = mode === "semantic" ? $("#minSimilarity").valueAsNumber : -1;
+    const result = await api("search", {query, mode, min_similarity, doc:+$("#filter").value,
                                         page:number, limit, url:config().url});
     if (id !== requestId) return;
     page = number;
@@ -285,6 +287,10 @@ $("#search").onsubmit = e => { e.preventDefault(); search(1); };
 $("#filter").onchange = () => search(1);
 $("#query").oninput = () => { if (!$("#query").value) search(1); };
 $(".modes").onchange = () => {
+  const semantic = $("#search").elements.mode.value === "semantic";
+  $("#similarityField").hidden = !semantic;
+  $("#minSimilarity").disabled = !semantic;
+  if (semantic && !$("#minSimilarity").reportValidity()) return;
   $("#query").placeholder = {words:"Введите ключевые слова", phrase:"Введите точную фразу",
     semantic:"Опишите, что хотите найти"}[$("#search").elements.mode.value];
   search(1);
@@ -312,7 +318,9 @@ async function showClassification() {
     const data = await api("classification", {doc});
     if (doc !== +$("#classificationDoc").value) return;
     const classified = data.answers.filter(answer => answer.score !== null).length;
-    notify("#classificationSummary", data.name + " · Классифицировано " + classified + " из " + data.answers.length);
+    const applied = data.threshold != null ? " · Порог " + data.threshold :
+      classified ? " · Старая разметка, выполните классификацию заново для учёта порога" : "";
+    notify("#classificationSummary", data.name + " · Классифицировано " + classified + " из " + data.answers.length + applied);
     for (const answer of data.answers) {
       const row = tbody.insertRow();
       const title = row.insertCell();
@@ -321,7 +329,7 @@ async function showClassification() {
       if (answer.chunks.length) {
         title.replaceChildren(chunkLink(answer, answer.chunks[0], answer.label));
       }
-      for (const vote of [-1, 1]) {
+      for (const vote of [1, 0, -1]) {
         const cell = row.insertCell();
         const chunks = answer.chunks.filter(chunk => chunk.vote === vote);
         if (!chunks.length) {
@@ -330,14 +338,18 @@ async function showClassification() {
         }
         const details = document.createElement("details");
         const summary = document.createElement("summary");
-        summary.textContent = chunks.length + " · чанки";
-        details.append(summary, ...chunks.map(chunk => chunkLink(answer, chunk, "Чанк " + chunk.num)));
+        summary.textContent = String(chunks.length);
+        details.append(summary);
+        for (const chunk of chunks) {
+          const delta = chunk.margin == null ? "" : " · Δ " + chunk.margin.toFixed(4);
+          details.append(chunkLink(answer, chunk, "№" + chunk.num + delta));
+        }
         cell.append(details);
       }
       const score = answer.score;
       row.insertCell().textContent = score === null ? "—" : score > 0 ? "+" + score : String(score);
       row.insertCell().textContent = score === null ? "Нет меток" :
-        score < 0 ? "Кооперативный" : score > 0 ? "Некооперативный" : "Ничья";
+        score > 0 ? "Кооперативный" : score < 0 ? "Некооперативный" : "Нейтральный";
     }
   } catch (err) {
     notify("#classificationSummary", err.message, true);
@@ -354,9 +366,11 @@ $("#backToSearch").onclick = () => {
   $("#searchView").hidden = false;
 };
 $("#classify").onclick = async () => {
+  if (!$("#neutralThreshold").reportValidity()) return;
   $("#classify").disabled = true;
   try {
-    await api("classify", {url: config().url, ids: [+$("#classificationDoc").value]});
+    await api("classify", {url: config().url, ids: [+$("#classificationDoc").value],
+                           threshold: $("#neutralThreshold").valueAsNumber});
     running = true;
     await sync();
     await showClassification();

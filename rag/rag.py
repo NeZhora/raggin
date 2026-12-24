@@ -44,11 +44,20 @@ def init():
                 answer INTEGER REFERENCES answers ON DELETE CASCADE, num INTEGER,
                 start INTEGER, stop INTEGER, body TEXT, vector BLOB,
                 PRIMARY KEY(answer,num));
-            CREATE TABLE IF NOT EXISTS chunk_labels(
-                answer INTEGER, num INTEGER, label INTEGER NOT NULL CHECK(label IN (-1,1)),
-                PRIMARY KEY(answer,num),
-                FOREIGN KEY(answer,num) REFERENCES chunks(answer,num) ON DELETE CASCADE);
         """)
+        db.execute("BEGIN IMMEDIATE")
+        columns = {r["name"] for r in db.execute("PRAGMA table_info(chunk_labels)")}
+        legacy = columns and "margin" not in columns
+        if legacy:
+            db.execute("ALTER TABLE chunk_labels RENAME TO old_labels")
+        db.execute("""CREATE TABLE IF NOT EXISTS chunk_labels(
+            answer INTEGER, num INTEGER, label INTEGER NOT NULL CHECK(label IN (-1,0,1)),
+            margin REAL, threshold REAL, PRIMARY KEY(answer,num),
+            FOREIGN KEY(answer,num) REFERENCES chunks(answer,num) ON DELETE CASCADE)""")
+        if legacy:
+            db.execute("""INSERT INTO chunk_labels(answer,num,label)
+                          SELECT answer,num,-label FROM old_labels""")
+            db.execute("DROP TABLE old_labels")
 
 
 def parse(content):
@@ -227,7 +236,14 @@ def index_document(doc, cfg, report):
                       WHERE id=?""", (json.dumps(dict(cfg, model=MODEL)), len(packed[0])//4, doc))
 
 
-def search(query="", mode="words", doc=0, page=1, limit=12, url=DEFAULTS["url"]):
+def check_threshold(value, low, high):
+    if type(value) not in (int, float) or not low <= value <= high:
+        raise ValueError(f"Порог должен быть от {low} до {high}.")
+    return value
+
+
+def search(query="", mode="words", doc=0, page=1, limit=12, url=DEFAULTS["url"], min_similarity=-1):
+    check_threshold(min_similarity, -1, 1)
     query = query.strip()
     if not (1 <= limit <= 100 and page >= 1 and len(query) <= 2000):
         raise ValueError("Проверьте номер страницы, лимит и длину запроса (до 2000 знаков).")
@@ -250,7 +266,9 @@ def search(query="", mode="words", doc=0, page=1, limit=12, url=DEFAULTS["url"])
                 if len(blob) != len(vec)*4 or json.loads(row["settings"])["model"] != MODEL:
                     raise ValueError("Индекс несовместим с моделью. Повторите векторизацию.")
                 other = struct.unpack(f"<{len(vec)}f", blob)
-                score = sum(x*y for x, y in zip(vec, other))
+                score = max(-1, min(1, sum(x*y for x, y in zip(vec, other))))
+                if score < min_similarity:
+                    continue
             else:
                 folded = row["body"].casefold()
                 if not all(t in folded for t in terms):
@@ -267,13 +285,13 @@ def search(query="", mode="words", doc=0, page=1, limit=12, url=DEFAULTS["url"])
 
 
 COOPERATION_EXAMPLES = {
-    -1: (
+    1: (
         "Игроки договариваются и координируют свои действия для общего выигрыша.",
         "Выбираю сотрудничество, соблюдаю договор и делю выигрыш с партнёром.",
         "Кооперативный оптимум: каждый ограничивает кладку, чтобы повысить суммарный выигрыш.",
         "Совместная стратегия, взаимная выгода и обязательства поддерживают сотрудничество.",
     ),
-    1: (
+    -1: (
         "Каждый игрок независимо максимизирует собственный выигрыш, выбирая наилучший ответ.",
         "Я отклоняюсь от договорённости ради личной выгоды, даже если партнёр проиграет.",
         "Некооперативное равновесие Нэша: игроки действуют самостоятельно в личных интересах.",
@@ -282,7 +300,8 @@ COOPERATION_EXAMPLES = {
 }
 
 
-def classify_document(doc, url, report, prototypes=None):
+def classify_document(doc, url, report, prototypes=None, threshold=0.01):
+    check_threshold(threshold, 0, 2)
     with database() as db:
         rows = db.execute("""SELECT c.answer,c.num,c.vector FROM chunks c
                              JOIN answers a ON a.id=c.answer WHERE a.doc=?
@@ -291,9 +310,9 @@ def classify_document(doc, url, report, prototypes=None):
         raise ValueError("Сначала векторизуйте опросник.")
     report(0, len(rows))
     if prototypes is None:
-        examples = [*COOPERATION_EXAMPLES[-1], *COOPERATION_EXAMPLES[1]]
+        examples = [*COOPERATION_EXAMPLES[1], *COOPERATION_EXAMPLES[-1]]
         prototypes = embed(url, examples)
-    midpoint = len(COOPERATION_EXAMPLES[-1])
+    midpoint = len(COOPERATION_EXAMPLES[1])
     # Difference between the two classes' mean cosine similarities.
     axis = [sum(v[:midpoint])/midpoint - sum(v[midpoint:])/(len(v)-midpoint)
             for v in zip(*prototypes)]
@@ -303,10 +322,12 @@ def classify_document(doc, url, report, prototypes=None):
             raise ValueError("Размерность индекса отличается от размерности модели.")
         vector = struct.unpack(f"<{len(axis)}f", blob)
         score = sum(x*y for x,y in zip(vector, axis))
-        labels.append((answer, num, -1 if score >= 0 else 1))
+        vote = 0 if abs(score) <= threshold else (1 if score > 0 else -1)
+        labels.append((answer, num, vote, score, threshold))
     with database() as db:
-        db.executemany("""INSERT INTO chunk_labels(answer,num,label) VALUES(?,?,?)
-                          ON CONFLICT(answer,num) DO UPDATE SET label=excluded.label""", labels)
+        db.executemany("""INSERT INTO chunk_labels(answer,num,label,margin,threshold)
+                          VALUES(?,?,?,?,?) ON CONFLICT(answer,num) DO UPDATE SET
+                          label=excluded.label,margin=excluded.margin,threshold=excluded.threshold""", labels)
     report(len(rows), len(rows))
     return prototypes
 
@@ -317,20 +338,23 @@ def classification(doc):
         if not name:
             raise ValueError("Опросник не найден.")
         rows = db.execute("""
-            SELECT a.id,a.pos,a.label,a.question,c.num,c.start,c.stop,cl.label AS vote
+            SELECT a.id,a.pos,a.label,a.question,c.num,c.start,c.stop,cl.label AS vote,
+                   cl.margin,cl.threshold
             FROM answers a LEFT JOIN chunks c ON a.id=c.answer
             LEFT JOIN chunk_labels cl ON cl.answer=c.answer AND cl.num=c.num
             WHERE a.doc=? ORDER BY a.pos,c.num""", (doc,))
         answers = {}
+        threshold = None
         for row in rows:
+            threshold = row["threshold"]
             item = answers.setdefault(row["id"], dict(id=row["id"], pos=row["pos"],
                                       label=row["label"], question=row["question"], chunks=[]))
             if row["num"] is not None:
-                item["chunks"].append({key: row[key] for key in ("num","start","stop","vote")})
+                item["chunks"].append({key: row[key] for key in ("num","start","stop","vote","margin")})
     for item in answers.values():
         votes = [c["vote"] for c in item["chunks"]]
         item["score"] = sum(votes) if votes and None not in votes else None
-    return dict(name=name[0], answers=list(answers.values()))
+    return dict(name=name[0], answers=list(answers.values()), threshold=threshold)
 
 
 def get_answer(answer):

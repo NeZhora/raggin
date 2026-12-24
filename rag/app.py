@@ -26,7 +26,8 @@ def run_job(docs, cfg, operation):
                     job.update(name=doc["name"], current=n, done=done, total=total)
             try:
                 if operation == "classify":
-                    prototypes = rag.classify_document(doc["id"], cfg["url"], report, prototypes)
+                    prototypes = rag.classify_document(doc["id"], cfg["url"], report, prototypes,
+                                                       cfg["threshold"])
                 else:
                     rag.index_document(doc["id"], cfg, report)
             except Exception as exc:
@@ -53,6 +54,8 @@ def api(path, body):
     if path in ("/api/index", "/api/classify"):
         operation = path.rsplit("/", 1)[1]
         cfg = rag.settings(body)
+        if operation == "classify":
+            cfg["threshold"] = rag.check_threshold(body.get("threshold", 0.01), 0, 2)
         ids = body.get("ids")
         if not isinstance(ids, list) or not ids or not all(type(i) is int for i in ids):
             raise ValueError("Выберите опросники.")
@@ -72,7 +75,8 @@ def api(path, body):
     if path == "/api/search":
         return rag.search(str(body.get("query", "")), body.get("mode", "words"),
                           int(body.get("doc", 0)), int(body.get("page", 1)),
-                          int(body.get("limit", 12)), body.get("url", rag.DEFAULTS["url"]))
+                          int(body.get("limit", 12)), body.get("url", rag.DEFAULTS["url"]),
+                          body.get("min_similarity", -1))
     if path == "/api/answer":
         return rag.get_answer(int(body["answer"]))
     raise ValueError("Неизвестный запрос.")
