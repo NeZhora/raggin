@@ -59,9 +59,21 @@
       <h2>Анализ стратегий</h2>
       <label for="classificationDoc">Опросник</label>
       <select id="classificationDoc"></select>
+      <label for="method">Метод</label>
+      <select id="method">
+        <option value="strategies">Симметрия и рассуждение</option>
+        <option value="classify">Сходство по чанкам</option>
+      </select>
+      <div id="strategyOptions">
+        <label for="strategyModel">Локальная языковая модель</label>
+        <input id="strategyModel" required spellcheck="false">
+        <span class="hint">Каждый ответ оценивается целиком. При недостатке оснований — «Нейтрально».</span>
+      </div>
+      <div id="embeddingOptions" hidden>
       <label for="basisThreshold">Мин. сходство с эталоном</label>
       <input type="number" id="basisThreshold" min="0" max="1" step="any" value="0.62" required>
-      <span class="hint">Если все три оценки ниже порога, чанк получает «Неопределено».</span>
+      <span class="hint">Если все три оценки ниже порога, чанк получает «Нейтрально».</span>
+      </div>
       <button id="classify" class="primary" disabled>Классифицировать ответы</button>
       <button id="showClassification" disabled>Таблица опросника</button>
     </section>
@@ -73,11 +85,20 @@
         <button type="button" id="backToSearch">К поиску</button>
       </div>
       <p id="classificationSummary" role="status"></p>
+      <div id="strategyView">
+        <p class="hint">Симметрия относится к выбранным ходам игроков. Нажмите на метку, чтобы открыть подтверждающий фрагмент.</p>
+        <div class="tableScroll"><table>
+          <thead><tr><th>Ответ</th><th>Симметрия ходов</th><th>Тип рассуждения</th><th>Основания</th></tr></thead>
+          <tbody id="strategyRows"></tbody>
+        </table></div>
+      </div>
+      <div id="embeddingView" hidden>
       <p class="hint">Доли ответа с учётом длины чанков. Нажмите на процент, чтобы увидеть фрагменты и их сходство с эталонами.</p>
       <div class="tableScroll"><table>
-        <thead><tr><th>Ответ</th><th>Мой лучший ответ</th><th>Равновесие Нэша</th><th>Оптимум Парето</th><th>Неопределено</th></tr></thead>
+        <thead><tr><th>Ответ</th><th>Мой лучший ответ</th><th>Равновесие Нэша</th><th>Оптимум Парето</th><th>Нейтрально</th></tr></thead>
         <tbody id="classificationRows"></tbody>
       </table></div>
+      </div>
     </section>
     <div id="searchView">
     <div class="row title">

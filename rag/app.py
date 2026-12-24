@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import rag
+import strategy
 
 WEB = Path(__file__).resolve().parent / "web"
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
@@ -25,7 +26,9 @@ def run_job(docs, cfg, operation):
                 with job_lock:
                     job.update(name=doc["name"], current=n, done=done, total=total)
             try:
-                if operation == "classify":
+                if operation == "strategies":
+                    rag.analyze_strategies(doc["id"], cfg["url"], cfg["model"], report)
+                elif operation == "classify":
                     prototypes = rag.classify_document(doc["id"], cfg["url"], report, prototypes,
                                                        cfg["threshold"])
                 else:
@@ -44,7 +47,7 @@ def api(path, body):
         with job_lock:
             state = {**job, "errors": list(job.get("errors", []))}
         return dict(documents=rag.documents(), job=state, model=rag.MODEL, defaults=rag.DEFAULTS,
-                    basis_threshold=rag.BASIS_THRESHOLD)
+                    basis_threshold=rag.BASIS_THRESHOLD, strategy_model=strategy.MODEL)
     if path == "/api/model":
         cfg = rag.settings(body)
         return dict(online=any(m.get("id") == rag.MODEL for m in rag.call_model(cfg["url"])["data"]))
@@ -52,9 +55,13 @@ def api(path, body):
         return rag.upload(body.get("name"), body.get("content"))
     if path == "/api/classification":
         return rag.classification(int(body["doc"]))
-    if path in ("/api/index", "/api/classify"):
+    if path == "/api/strategy-table":
+        return rag.strategy_table(int(body["doc"]))
+    if path in ("/api/index", "/api/classify", "/api/strategies"):
         operation = path.rsplit("/", 1)[1]
         cfg = rag.settings(body)
+        if operation == "strategies":
+            cfg["model"] = str(body.get("model", "")).strip() or strategy.MODEL
         if operation == "classify":
             cfg["threshold"] = rag.check_threshold(body.get("threshold", rag.BASIS_THRESHOLD), 0, 1)
         ids = body.get("ids")

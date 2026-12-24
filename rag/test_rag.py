@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import rag
+import strategy
 
 SAMPLE = Path(__file__).resolve().parents[1] / "oprosnik.json"
 
@@ -134,6 +135,39 @@ class Tests(unittest.TestCase):
         self.assertAlmostEqual(weights["pareto"], 4/7)
         self.assertEqual(weights["undefined"], 0)
         self.assertEqual(rag.distribute(scores, .81)["undefined"], 1)
+
+    def test_strategy_abstains_on_missing_or_conflicting_evidence(self):
+        lines = strategy.passages("Он кладёт 2.\nЯ кладу 5.\nПросто упомяну Нэша.")
+        raw = dict(equal=1, different=2, opponent=0, response=2, check=999, nash=3)
+        result = strategy.decide(lines, raw)
+        self.assertEqual(result, dict(symmetry="neutral", reasoning="neutral", evidence={}))
+        raw.update(equal=0, opponent=1)
+        result = strategy.decide(lines, raw)
+        self.assertEqual(result["symmetry"], "different")
+        self.assertEqual(result["reasoning"], "response")
+        self.assertEqual(result["evidence"]["response"]["text"], "Я кладу 5.")
+
+    def test_strategy_results_are_atomic_and_independent_of_chunks(self):
+        doc = rag.upload("game.json", document("Оба кладут по 4.", "Нет сведений."))["id"]
+        neutral = dict(symmetry="neutral", reasoning="neutral", evidence={})
+        with patch.object(strategy, "assess", return_value=neutral):
+            rag.analyze_strategies(doc, "", "test", lambda *_: None)
+        before = rag.strategy_table(doc)
+        self.assertEqual(before["answers"][1]["result"], neutral)
+        with patch.object(strategy, "assess", side_effect=[{}, ValueError("error")]):
+            with self.assertRaises(ValueError):
+                rag.analyze_strategies(doc, "", "other", lambda *_: None)
+        self.assertEqual(before, rag.strategy_table(doc))
+
+    def test_strategy_comparison_is_not_a_nash_derivation(self):
+        text = "Для сравнения, Нэш даёт 32 очка.\nИтог: я кладу 6, второй кладёт 0."
+        raw = dict(equal=0, different=0, opponent=0, response=0, check=1, nash=1)
+        result = strategy.verify(text, strategy.decide(strategy.passages(text), raw))
+        self.assertEqual((result["symmetry"], result["reasoning"]), ("different", "neutral"))
+        text = "Оба кладут по 4. Никому не выгодно отклоняться в одностороннем порядке."
+        raw.update(equal=1)
+        result = strategy.verify(text, strategy.decide(strategy.passages(text), raw))
+        self.assertEqual((result["symmetry"], result["reasoning"]), ("equal", "nash"))
 
     def test_basis_overlap_and_reindex(self):
         doc = rag.upload("test.json", document("А" * 32 + "Б" * 16, "В"))["id"]

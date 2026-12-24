@@ -82,7 +82,9 @@ body:has(dialog[open]){overflow:hidden}
 #basisPanel{border-top:1px solid var(--line);border-bottom:0}
 #basisPanel label{display:block;margin-top:12px;font-size:13px}
 #basisPanel button{width:100%;margin-top:10px}
-#basisThreshold{width:100%;padding:8px 10px;margin-top:6px}
+#basisThreshold,#strategyModel{width:100%;padding:8px 10px;margin-top:6px}
+#strategyRows td{font-size:14px;color:var(--muted)}
+#strategyRows td a{font-weight:500}
 #similarityField input{width:88px;height:34px;padding:4px 8px}
 #classification th{overflow-wrap:anywhere}
 #classification{background:white;border:1px solid var(--line);border-radius:11px}

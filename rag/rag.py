@@ -9,6 +9,7 @@ import struct
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
+import strategy
 
 MODEL = "text-embedding-embeddinggemma-300m-qat"
 DEFAULTS = dict(size=1000, overlap=120, split="natural", batch=8,
@@ -49,6 +50,9 @@ def init():
                 nash REAL NOT NULL, pareto REAL NOT NULL, threshold REAL NOT NULL,
                 PRIMARY KEY(answer,num),
                 FOREIGN KEY(answer,num) REFERENCES chunks(answer,num) ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS strategy_results(
+                answer INTEGER PRIMARY KEY REFERENCES answers ON DELETE CASCADE,
+                model TEXT NOT NULL, result TEXT NOT NULL);
         """)
 
 
@@ -159,12 +163,13 @@ def spans(body, size, overlap, split):
         start = stop - overlap
 
 
-def call_model(url, payload=None):
+def call_model(url, payload=None, *, chat=False):
     parts = urlsplit(url)
     conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=120 if payload else 4)
     try:
         if payload:
-            conn.request("POST", "/v1/embeddings", json.dumps(payload).encode(),
+            path = "/v1/chat/completions" if chat else "/v1/embeddings"
+            conn.request("POST", path, json.dumps(payload).encode(),
                          {"Content-Type": "application/json"})
         else:
             conn.request("GET", "/v1/models")
@@ -173,8 +178,9 @@ def call_model(url, payload=None):
         if response.status != 200:
             raise ValueError(f"API модели, HTTP {response.status}. {raw[:350].decode('utf8','replace')}")
         data = json.loads(raw)
-        if not isinstance(data, dict) or not isinstance(data.get("data"), list):
-            raise ValueError("API не вернул список data. Проверьте сервер модели.")
+        key = "choices" if chat else "data"
+        if not isinstance(data, dict) or not isinstance(data.get(key), list):
+            raise ValueError(f"API не вернул список {key}. Проверьте сервер модели.")
         return data
     except (OSError, http.client.HTTPException) as exc:
         raise ValueError(f"Нет связи с {url}. Проверьте сервер LM Studio. {exc}") from exc
@@ -244,11 +250,13 @@ def search(query="", mode="words", doc=0, page=1, limit=12, url=DEFAULTS["url"],
     terms = query.casefold().split() if mode == "words" else [query.casefold()]
     vec = embed(settings({"url": url})["url"], [query])[0] if mode == "semantic" and query else None
     sql = """SELECT d.id AS doc, d.name, a.id AS answer, a.pos, a.label,
-                    c.num, c.start, c.stop, c.body, cl.best_response, cl.nash, cl.pareto, cl.threshold"""
+                    c.num, c.start, c.stop, c.body, cl.best_response, cl.nash, cl.pareto, cl.threshold,
+                    sr.result AS strategy"""
     if vec:
         sql += ", c.vector, d.settings"
     sql += """ FROM chunks c JOIN answers a ON c.answer=a.id JOIN documents d ON d.id=a.doc
                LEFT JOIN reasoning cl ON cl.answer=c.answer AND cl.num=c.num
+               LEFT JOIN strategy_results sr ON sr.answer=a.id
                WHERE (?=0 OR d.id=?) ORDER BY d.id DESC, a.pos, c.num"""
     matches = []
     with database() as db:
@@ -267,6 +275,9 @@ def search(query="", mode="words", doc=0, page=1, limit=12, url=DEFAULTS["url"],
                     continue
                 score = None
             item = dict(row)
+            if item["strategy"]:
+                strategy_result = json.loads(item["strategy"])
+                item["strategy"] = {key: strategy_result[key] for key in ("symmetry", "reasoning")}
             item.pop("vector", None)
             item.pop("settings", None)
             scores = {key: item.pop(key) for key in EXAMPLES}
@@ -388,6 +399,39 @@ def classification(doc):
     for item in answers.values():
         item["basis"] = answer_basis(item["chunks"])
     return dict(name=name[0], answers=list(answers.values()), threshold=threshold)
+
+
+def analyze_strategies(doc, url, model, report):
+    with database() as db:
+        rows = db.execute("SELECT id,label,body FROM answers WHERE doc=? ORDER BY pos",
+                          (doc,)).fetchall()
+    if not rows:
+        raise ValueError("Опросник не найден.")
+    report(0, len(rows))
+    results = []
+    for answer, label, text in rows:
+        try:
+            result = strategy.assess(text, url, model, call_model)
+        except (KeyError, IndexError, ValueError, TypeError) as exc:
+            raise ValueError(f"Ответ {label}. Ошибка классификации {model}. {exc}") from exc
+        results.append((answer, model, json.dumps(result, ensure_ascii=False)))
+        report(len(results), len(rows))
+    with database() as db:
+        db.executemany("INSERT OR REPLACE INTO strategy_results VALUES (?,?,?)", results)
+
+
+def strategy_table(doc):
+    with database() as db:
+        rows = db.execute("""SELECT d.name,a.id,a.label,a.pos,a.question,length(a.body) AS size,
+                                    s.model,s.result FROM documents d JOIN answers a ON a.doc=d.id
+                             LEFT JOIN strategy_results s ON s.answer=a.id
+                             WHERE d.id=? ORDER BY a.pos""", (doc,)).fetchall()
+    if not rows:
+        raise ValueError("Опросник не найден.")
+    return dict(name=rows[0]["name"], model=rows[0]["model"],
+                answers=[dict(id=r["id"], label=r["label"], question=r["question"], pos=r["pos"],
+                              size=r["size"], result=json.loads(r["result"]) if r["result"] else None)
+                         for r in rows])
 
 
 def get_answer(answer):

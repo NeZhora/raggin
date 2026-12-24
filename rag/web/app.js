@@ -1,7 +1,12 @@
 "use strict";
 const $ = selector => document.querySelector(selector);
 const selected = new Set();
-const directions = {best_response:"Лучший ответ", nash:"Нэш", pareto:"Парето", undefined:"Неопределено"};
+const directions = {best_response:"Лучший ответ", nash:"Нэш", pareto:"Парето", undefined:"Нейтрально"};
+const strategyNames = {
+  equal:"Симметрично", different:"Асимметрично", neutral:"Нейтрально",
+  response:"Лучший ответ (BR)", nash:"Равновесие Нэша",
+  opponent:"Ход оппонента", check:"Проверка равновесия"
+};
 const percent = value => (value * 100).toLocaleString("ru", {maximumFractionDigits:1}) + "%";
 let tableRequest = 0;
 const limit = 12;
@@ -54,7 +59,7 @@ function updateSelection() {
   $("#all").hidden = docs.length < 2;
   $("#all").textContent = selected.size === docs.length ? "Снять выбор" : "Выбрать все";
   const chosen = docs.find(doc => doc.id === +$("#classificationDoc").value);
-  $("#classify").disabled = running || !chosen?.chunks;
+  $("#classify").disabled = running || !chosen || ($("#method").value === "classify" && !chosen.chunks);
   $("#showClassification").disabled = !chosen;
 }
 
@@ -122,6 +127,7 @@ async function sync(first = false) {
       for (const key in state.defaults) $("#" + key).value = cfg[key];
       $("#modelId").textContent = state.model;
       $("#basisThreshold").value = state.basis_threshold;
+      $("#strategyModel").value = state.strategy_model;
       docs.filter(d => !d.chunks || docs.length === 1).forEach(d => selected.add(d.id));
       checkModel();
       readAnswer();
@@ -136,7 +142,7 @@ async function sync(first = false) {
       notify("#job", job.current + "/" + job.count + " · " + job.name + " · " + job.done + " из " + job.total);
       timer = setTimeout(() => sync(), 500);
     } else if (finished || job.errors.length) {
-      const complete = job.operation === "classify" ? "Классификация завершена." : "Векторизация завершена.";
+      const complete = job.operation === "index" ? "Векторизация завершена." : "Классификация завершена.";
       notify("#job", job.errors.length ? job.errors.join("\n") : complete, !!job.errors.length);
     }
     if (first || finished) search(1);
@@ -219,7 +225,13 @@ function card(item, terms) {
   el.querySelector(".file").textContent = displayName(item.doc, item.name);
   el.querySelector(".number").textContent = "Чанк " + item.num + " · " + (item.stop - item.start) + " зн.";
   if (item.score !== null) el.querySelector(".score").textContent = "cos " + item.score.toFixed(3);
-  if (item.basis) {
+  if (item.strategy && $("#method").value === "strategies") {
+    const badge = document.createElement("span");
+    badge.className = "score";
+    badge.textContent = "Ответ целиком · " + strategyNames[item.strategy.symmetry] + " · " +
+      strategyNames[item.strategy.reasoning];
+    el.querySelector(".meta").append(badge);
+  } else if (item.basis && $("#method").value === "classify") {
     for (const [key, name] of Object.entries(directions)) {
       if (!item.basis[key]) continue;
       const badge = document.createElement("span");
@@ -312,18 +324,66 @@ function chunkLink(answer, chunk, label) {
   return link;
 }
 
+function strategyTable(data) {
+  const tbody = $("#strategyRows");
+  tbody.replaceChildren();
+  const done = data.answers.filter(a => a.result).length;
+  const model = data.model ? " · " + data.model : " · Запустите классификацию";
+  notify("#classificationSummary", data.name + " · Обработано " + done + " из " + data.answers.length + model);
+  for (const answer of data.answers) {
+    const row = tbody.insertRow();
+    const title = row.insertCell();
+    title.title = answer.question;
+    title.append(chunkLink(answer, {start:0, stop:answer.size}, answer.label));
+    const result = answer.result;
+    if (!result) {
+      const cell = row.insertCell();
+      cell.colSpan = 3;
+      cell.textContent = "Ожидает классификации";
+      continue;
+    }
+    for (const key of [result.symmetry, result.reasoning]) {
+      const cell = row.insertCell();
+      const proof = result.evidence[key];
+      if (proof) cell.append(chunkLink(answer, proof, strategyNames[key]));
+      else cell.textContent = strategyNames.neutral;
+    }
+    const cell = row.insertCell();
+    const proofs = Object.entries(result.evidence);
+    if (!proofs.length) {
+      cell.textContent = "Недостаточно данных";
+      continue;
+    }
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "Показать";
+    details.append(summary);
+    for (const [key, proof] of proofs) {
+      const link = chunkLink(answer, proof, strategyNames[key]);
+      link.title = proof.text;
+      details.append(link);
+    }
+    cell.append(details);
+  }
+}
+
 async function showClassification() {
   const serial = ++tableRequest;
   const doc = +$("#classificationDoc").value;
   if (!doc) return;
   $("#searchView").hidden = true;
   $("#classification").hidden = false;
+  const byAnswer = $("#method").value === "strategies";
+  $("#strategyView").hidden = !byAnswer;
+  $("#embeddingView").hidden = byAnswer;
+  $("#strategyRows").replaceChildren();
   const tbody = $("#classificationRows");
   tbody.replaceChildren();
   notify("#classificationSummary", "Загрузка таблицы…");
   try {
-    const data = await api("classification", {doc});
+    const data = await api(byAnswer ? "strategy-table" : "classification", {doc});
     if (serial !== tableRequest || doc !== +$("#classificationDoc").value) return;
+    if (byAnswer) return strategyTable(data);
     const classified = data.answers.filter(answer => answer.basis).length;
     const applied = data.threshold != null ? " · Применённый порог " + data.threshold :
       " · Нажмите «Классифицировать ответы»";
@@ -364,6 +424,14 @@ async function showClassification() {
 }
 
 $("#showClassification").onclick = showClassification;
+$("#method").onchange = () => {
+  const byAnswer = $("#method").value === "strategies";
+  $("#strategyOptions").hidden = !byAnswer;
+  $("#embeddingOptions").hidden = byAnswer;
+  updateSelection();
+  if (!$("#classification").hidden) showClassification();
+  search(1);
+};
 $("#classificationDoc").onchange = () => {
   updateSelection();
   if (!$("#classification").hidden) showClassification();
@@ -373,11 +441,13 @@ $("#backToSearch").onclick = () => {
   $("#searchView").hidden = false;
 };
 $("#classify").onclick = async () => {
-  if (!$("#basisThreshold").reportValidity()) return;
+  const method = $("#method").value;
+  const byAnswer = method === "strategies";
+  if (!$(byAnswer ? "#strategyModel" : "#basisThreshold").reportValidity()) return;
   $("#classify").disabled = true;
   try {
-    await api("classify", {url: config().url, ids: [+$("#classificationDoc").value],
-                           threshold: $("#basisThreshold").valueAsNumber});
+    const options = byAnswer ? {model:$("#strategyModel").value} : {threshold:$("#basisThreshold").valueAsNumber};
+    await api(method, {url: config().url, ids: [+$("#classificationDoc").value], ...options});
     running = true;
     await sync();
     if (running || !$("#job").classList.contains("error")) await showClassification();
