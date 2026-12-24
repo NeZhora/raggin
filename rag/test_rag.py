@@ -124,24 +124,32 @@ class Tests(unittest.TestCase):
             rag.index_document(doc, rag.DEFAULTS, lambda *_: None)
         verify_chunks(self, items)
 
-    def test_classification_tie_and_reindex(self):
-        doc = rag.upload("test.json", document("А" * 32 + "Б" * 32, "Кооперация"))["id"]
-        cfg = rag.settings(dict(size=32, overlap=0, split="fixed"))
-        self.assertIsNone(rag.classification(doc)["answers"][0]["score"])
-        with patch.object(rag, "embed", return_value=[[1,0], [0,1], [1,0]]):
+    def test_absolute_threshold_and_mixed_answer(self):
+        scores = dict(best_response=.57, nash=.11, pareto=.06)
+        self.assertEqual(rag.distribute(scores, .6)["undefined"], 1)
+        scores.update(nash=.6, pareto=.8)
+        weights = rag.distribute(scores, .6)
+        self.assertEqual(weights["best_response"], 0)
+        self.assertAlmostEqual(weights["nash"], 3/7)
+        self.assertAlmostEqual(weights["pareto"], 4/7)
+        self.assertEqual(weights["undefined"], 0)
+        self.assertEqual(rag.distribute(scores, .81)["undefined"], 1)
+
+    def test_basis_overlap_and_reindex(self):
+        doc = rag.upload("test.json", document("А" * 32 + "Б" * 16, "В"))["id"]
+        cfg = rag.settings(dict(size=32, overlap=8, split="fixed"))
+        prototypes = dict(best_response=[[1,0,0]], nash=[[0,1,0]], pareto=[[0,0,1]])
+        self.assertIsNone(rag.classification(doc)["answers"][0]["basis"])
+        with patch.object(rag, "embed", return_value=[[1,0,0], [0,1,0], [0,0,1]]):
             rag.index_document(doc, cfg, lambda *_: None)
-            rag.classify_document(doc, cfg["url"], lambda *_: None,
-                                  [[1,0]] * 4 + [[0,1]] * 4)
+            rag.classify_document(doc, cfg["url"], lambda *_: None, prototypes, threshold=.7)
             first, second = rag.classification(doc)["answers"]
-            self.assertEqual([c["vote"] for c in first["chunks"]], [1,-1])
-            self.assertEqual([first["score"], second["score"]], [0,1])
-            self.assertEqual(rag.search("Б")["items"][0]["cooperation"], -1)
-            rag.classify_document(doc, cfg["url"], lambda *_: None,
-                                  [[1,0]] * 4 + [[0,1]] * 4, threshold=1)
-            self.assertEqual(rag.search("Б")["items"][0]["cooperation"], 0)
-            self.assertEqual(rag.classification(doc)["threshold"], 1)
+            self.assertAlmostEqual(first["basis"]["best_response"], 28/48)
+            self.assertAlmostEqual(first["basis"]["nash"], 20/48)
+            self.assertEqual(second["basis"]["pareto"], 1)
+            self.assertEqual(rag.search("В")["items"][0]["basis"]["pareto"], 1)
             rag.index_document(doc, cfg, lambda *_: None)
-        self.assertIsNone(rag.classification(doc)["answers"][0]["score"])
+        self.assertIsNone(rag.classification(doc)["answers"][0]["basis"])
 
 
 def verify_chunks(test, items):

@@ -79,10 +79,10 @@ body:has(dialog[open]){overflow:hidden}
 #question{background:#f1f5f6;padding:16px;border-radius:7px;margin-bottom:24px;color:#40535c}
 #question:empty{display:none}
 #selection{background:#d4f5eb}
-#cooperationPanel{border-top:1px solid var(--line);border-bottom:0}
-#cooperationPanel label{display:block;margin-top:12px;font-size:13px}
-#cooperationPanel button{width:100%;margin-top:10px}
-#neutralThreshold{width:100%;padding:8px 10px;margin-top:6px}
+#basisPanel{border-top:1px solid var(--line);border-bottom:0}
+#basisPanel label{display:block;margin-top:12px;font-size:13px}
+#basisPanel button{width:100%;margin-top:10px}
+#basisThreshold{width:100%;padding:8px 10px;margin-top:6px}
 #similarityField input{width:88px;height:34px;padding:4px 8px}
 #classification th{overflow-wrap:anywhere}
 #classification{background:white;border:1px solid var(--line);border-radius:11px}
@@ -115,3 +115,12 @@ body:has(dialog[open]){overflow:hidden}
   .meta{gap:8px}
   .dialogBar,#reader{padding:16px}
 }
+
+#classification th {font-weight:600;min-width:110px}
+#classification th:first-child {min-width:65px}
+#classification td {font-variant-numeric:tabular-nums}
+#classification td summary {color:var(--teal);font-size:14px;font-weight:600}
+#classification td a {white-space:normal;font-size:13px}
+#classification tr:hover {background:#f5faf9}
+#classification td details[open] a {margin-top:8px}
+#classification td:last-child summary {color:var(--muted)}

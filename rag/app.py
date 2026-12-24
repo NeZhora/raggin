@@ -43,7 +43,8 @@ def api(path, body):
     if path == "/api/state":
         with job_lock:
             state = {**job, "errors": list(job.get("errors", []))}
-        return dict(documents=rag.documents(), job=state, model=rag.MODEL, defaults=rag.DEFAULTS)
+        return dict(documents=rag.documents(), job=state, model=rag.MODEL, defaults=rag.DEFAULTS,
+                    basis_threshold=rag.BASIS_THRESHOLD)
     if path == "/api/model":
         cfg = rag.settings(body)
         return dict(online=any(m.get("id") == rag.MODEL for m in rag.call_model(cfg["url"])["data"]))
@@ -55,7 +56,7 @@ def api(path, body):
         operation = path.rsplit("/", 1)[1]
         cfg = rag.settings(body)
         if operation == "classify":
-            cfg["threshold"] = rag.check_threshold(body.get("threshold", 0.01), 0, 2)
+            cfg["threshold"] = rag.check_threshold(body.get("threshold", rag.BASIS_THRESHOLD), 0, 1)
         ids = body.get("ids")
         if not isinstance(ids, list) or not ids or not all(type(i) is int for i in ids):
             raise ValueError("Выберите опросники.")

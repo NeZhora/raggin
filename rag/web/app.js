@@ -1,6 +1,9 @@
 "use strict";
 const $ = selector => document.querySelector(selector);
 const selected = new Set();
+const directions = {best_response:"Лучший ответ", nash:"Нэш", pareto:"Парето", undefined:"Неопределено"};
+const percent = value => (value * 100).toLocaleString("ru", {maximumFractionDigits:1}) + "%";
+let tableRequest = 0;
 const limit = 12;
 let docs = [], running = false, requestId = 0, page = 1, timer, answerRequest = 0;
 const plural = (n, forms) => n + " " + forms[new Intl.PluralRules("ru").select(n)];
@@ -118,6 +121,7 @@ async function sync(first = false) {
       const cfg = last ? JSON.parse(last.settings) : state.defaults;
       for (const key in state.defaults) $("#" + key).value = cfg[key];
       $("#modelId").textContent = state.model;
+      $("#basisThreshold").value = state.basis_threshold;
       docs.filter(d => !d.chunks || docs.length === 1).forEach(d => selected.add(d.id));
       checkModel();
       readAnswer();
@@ -215,12 +219,14 @@ function card(item, terms) {
   el.querySelector(".file").textContent = displayName(item.doc, item.name);
   el.querySelector(".number").textContent = "Чанк " + item.num + " · " + (item.stop - item.start) + " зн.";
   if (item.score !== null) el.querySelector(".score").textContent = "cos " + item.score.toFixed(3);
-  if (item.cooperation != null) {
-    const badge = document.createElement("span");
-    badge.className = "score";
-    badge.textContent = item.cooperation > 0 ? "+1 · Кооперация" :
-      item.cooperation < 0 ? "−1 · Некооперация" : "0 · Нейтральный";
-    el.querySelector(".meta").append(badge);
+  if (item.basis) {
+    for (const [key, name] of Object.entries(directions)) {
+      if (!item.basis[key]) continue;
+      const badge = document.createElement("span");
+      badge.className = "score";
+      badge.textContent = name + " · " + percent(item.basis[key]);
+      el.querySelector(".meta").append(badge);
+    }
   }
   el.querySelector("a").href = "#answer/" + [item.answer, item.start, item.stop].join("/");
   const expand = el.querySelector(".expand");
@@ -307,6 +313,7 @@ function chunkLink(answer, chunk, label) {
 }
 
 async function showClassification() {
+  const serial = ++tableRequest;
   const doc = +$("#classificationDoc").value;
   if (!doc) return;
   $("#searchView").hidden = true;
@@ -316,11 +323,11 @@ async function showClassification() {
   notify("#classificationSummary", "Загрузка таблицы…");
   try {
     const data = await api("classification", {doc});
-    if (doc !== +$("#classificationDoc").value) return;
-    const classified = data.answers.filter(answer => answer.score !== null).length;
-    const applied = data.threshold != null ? " · Порог " + data.threshold :
-      classified ? " · Старая разметка, выполните классификацию заново для учёта порога" : "";
-    notify("#classificationSummary", data.name + " · Классифицировано " + classified + " из " + data.answers.length + applied);
+    if (serial !== tableRequest || doc !== +$("#classificationDoc").value) return;
+    const classified = data.answers.filter(answer => answer.basis).length;
+    const applied = data.threshold != null ? " · Применённый порог " + data.threshold :
+      " · Нажмите «Классифицировать ответы»";
+    notify("#classificationSummary", data.name + " · Обработано " + classified + " из " + data.answers.length + applied);
     for (const answer of data.answers) {
       const row = tbody.insertRow();
       const title = row.insertCell();
@@ -329,27 +336,27 @@ async function showClassification() {
       if (answer.chunks.length) {
         title.replaceChildren(chunkLink(answer, answer.chunks[0], answer.label));
       }
-      for (const vote of [1, 0, -1]) {
+      for (const key of Object.keys(directions)) {
         const cell = row.insertCell();
-        const chunks = answer.chunks.filter(chunk => chunk.vote === vote);
-        if (!chunks.length) {
-          cell.textContent = "0";
+        if (!answer.basis?.[key]) {
+          cell.textContent = answer.basis ? "0%" : "—";
           continue;
         }
         const details = document.createElement("details");
         const summary = document.createElement("summary");
-        summary.textContent = String(chunks.length);
+        summary.textContent = percent(answer.basis[key]);
         details.append(summary);
-        for (const chunk of chunks) {
-          const delta = chunk.margin == null ? "" : " · Δ " + chunk.margin.toFixed(4);
-          details.append(chunkLink(answer, chunk, "№" + chunk.num + delta));
+        for (const chunk of answer.chunks) {
+          if (!chunk.basis[key]) continue;
+          const scores = Object.entries(chunk.scores);
+          const value = key === "undefined" ? Math.max(...Object.values(chunk.scores)) : chunk.scores[key];
+          const prefix = key === "undefined" ? "макс. " : "";
+          const link = chunkLink(answer, chunk, "№" + chunk.num + " · " + prefix + value.toFixed(5));
+          link.title = scores.map(([k,v]) => directions[k] + " " + v.toFixed(6)).join("\n");
+          details.append(link);
         }
         cell.append(details);
       }
-      const score = answer.score;
-      row.insertCell().textContent = score === null ? "—" : score > 0 ? "+" + score : String(score);
-      row.insertCell().textContent = score === null ? "Нет меток" :
-        score > 0 ? "Кооперативный" : score < 0 ? "Некооперативный" : "Нейтральный";
     }
   } catch (err) {
     notify("#classificationSummary", err.message, true);
@@ -366,14 +373,14 @@ $("#backToSearch").onclick = () => {
   $("#searchView").hidden = false;
 };
 $("#classify").onclick = async () => {
-  if (!$("#neutralThreshold").reportValidity()) return;
+  if (!$("#basisThreshold").reportValidity()) return;
   $("#classify").disabled = true;
   try {
     await api("classify", {url: config().url, ids: [+$("#classificationDoc").value],
-                           threshold: $("#neutralThreshold").valueAsNumber});
+                           threshold: $("#basisThreshold").valueAsNumber});
     running = true;
     await sync();
-    await showClassification();
+    if (running || !$("#job").classList.contains("error")) await showClassification();
   } catch (err) {
     notify("#job", err.message, true);
     updateSelection();

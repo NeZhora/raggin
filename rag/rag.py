@@ -44,20 +44,12 @@ def init():
                 answer INTEGER REFERENCES answers ON DELETE CASCADE, num INTEGER,
                 start INTEGER, stop INTEGER, body TEXT, vector BLOB,
                 PRIMARY KEY(answer,num));
+            CREATE TABLE IF NOT EXISTS reasoning(
+                answer INTEGER, num INTEGER, best_response REAL NOT NULL,
+                nash REAL NOT NULL, pareto REAL NOT NULL, threshold REAL NOT NULL,
+                PRIMARY KEY(answer,num),
+                FOREIGN KEY(answer,num) REFERENCES chunks(answer,num) ON DELETE CASCADE);
         """)
-        db.execute("BEGIN IMMEDIATE")
-        columns = {r["name"] for r in db.execute("PRAGMA table_info(chunk_labels)")}
-        legacy = columns and "margin" not in columns
-        if legacy:
-            db.execute("ALTER TABLE chunk_labels RENAME TO old_labels")
-        db.execute("""CREATE TABLE IF NOT EXISTS chunk_labels(
-            answer INTEGER, num INTEGER, label INTEGER NOT NULL CHECK(label IN (-1,0,1)),
-            margin REAL, threshold REAL, PRIMARY KEY(answer,num),
-            FOREIGN KEY(answer,num) REFERENCES chunks(answer,num) ON DELETE CASCADE)""")
-        if legacy:
-            db.execute("""INSERT INTO chunk_labels(answer,num,label)
-                          SELECT answer,num,-label FROM old_labels""")
-            db.execute("DROP TABLE old_labels")
 
 
 def parse(content):
@@ -252,11 +244,11 @@ def search(query="", mode="words", doc=0, page=1, limit=12, url=DEFAULTS["url"],
     terms = query.casefold().split() if mode == "words" else [query.casefold()]
     vec = embed(settings({"url": url})["url"], [query])[0] if mode == "semantic" and query else None
     sql = """SELECT d.id AS doc, d.name, a.id AS answer, a.pos, a.label,
-                    c.num, c.start, c.stop, c.body, cl.label AS cooperation"""
+                    c.num, c.start, c.stop, c.body, cl.best_response, cl.nash, cl.pareto, cl.threshold"""
     if vec:
         sql += ", c.vector, d.settings"
     sql += """ FROM chunks c JOIN answers a ON c.answer=a.id JOIN documents d ON d.id=a.doc
-               LEFT JOIN chunk_labels cl ON cl.answer=c.answer AND cl.num=c.num
+               LEFT JOIN reasoning cl ON cl.answer=c.answer AND cl.num=c.num
                WHERE (?=0 OR d.id=?) ORDER BY d.id DESC, a.pos, c.num"""
     matches = []
     with database() as db:
@@ -277,6 +269,9 @@ def search(query="", mode="words", doc=0, page=1, limit=12, url=DEFAULTS["url"],
             item = dict(row)
             item.pop("vector", None)
             item.pop("settings", None)
+            scores = {key: item.pop(key) for key in EXAMPLES}
+            threshold = item.pop("threshold")
+            item["basis"] = distribute(scores, threshold) if threshold is not None else None
             matches.append(dict(item, score=score))
     if vec:
         matches.sort(key=lambda r: -r["score"])
@@ -284,24 +279,41 @@ def search(query="", mode="words", doc=0, page=1, limit=12, url=DEFAULTS["url"],
     return dict(total=len(matches), items=matches[start:start+limit])
 
 
-COOPERATION_EXAMPLES = {
-    1: (
-        "Игроки договариваются и координируют свои действия для общего выигрыша.",
-        "Выбираю сотрудничество, соблюдаю договор и делю выигрыш с партнёром.",
-        "Кооперативный оптимум: каждый ограничивает кладку, чтобы повысить суммарный выигрыш.",
-        "Совместная стратегия, взаимная выгода и обязательства поддерживают сотрудничество.",
-    ),
-    -1: (
-        "Каждый игрок независимо максимизирует собственный выигрыш, выбирая наилучший ответ.",
-        "Я отклоняюсь от договорённости ради личной выгоды, даже если партнёр проиграет.",
-        "Некооперативное равновесие Нэша: игроки действуют самостоятельно в личных интересах.",
-        "Соперник и я конкурируем за ресурс без согласования действий или обязательств.",
-    ),
+EXAMPLES = {
+    "best_response": [
+        "При заданном ходе соперника я вычисляю свой наилучший ответ, максимизируя собственный выигрыш.",
+        "Если другой игрок положит x карт, сколько карт y выгоднее положить мне? Нахожу максимум моей функции выигрыша по y.",
+        "Я сравниваю свои возможные ходы при фиксированной стратегии остальных и выбираю самый выгодный для себя.",
+        "Моя оптимальная реакция на ожидаемое действие второго игрока определяется вершиной параболы моего выигрыша.",
+    ],
+    "nash": [
+        "В равновесии Нэша ни одному игроку не выгодно в одиночку отклониться от выбранной стратегии.",
+        "Решаем систему взаимных наилучших ответов игроков, чтобы найти равновесные стратегии.",
+        "Проверяю устойчивость профиля стратегий: может ли кто-нибудь улучшить выигрыш односторонним отклонением?",
+        "При симметричном равновесии Нэша каждый кладёт одинаковое число карт и отвечает оптимально на ходы других.",
+    ],
+    "pareto": [
+        "В оптимуме по Парето невозможно улучшить положение одного игрока без ухудшения положения другого.",
+        "Сравниваю два исхода по Парето: все получают не меньше, а хотя бы один игрок получает больше.",
+        "Рассматриваю Парето-эффективные распределения выигрышей и границу достижимых результатов.",
+        "Можно ли перераспределить карты так, чтобы повысить выигрыш обоих, никому не навредив?",
+    ],
 }
+DIRECTIONS = (*EXAMPLES, "undefined")
+BASIS_THRESHOLD = 0.62
 
 
-def classify_document(doc, url, report, prototypes=None, threshold=0.01):
-    check_threshold(threshold, 0, 2)
+def distribute(scores, threshold):
+    """Split a chunk among qualifying directions in proportion to cosine similarity."""
+    weights = {key: value if value >= threshold and value > 0 else 0
+               for key, value in scores.items()}
+    total = sum(weights.values())
+    return {**{key: value / total if total else 0 for key, value in weights.items()},
+            "undefined": int(not total)}
+
+
+def classify_document(doc, url, report, prototypes=None, threshold=BASIS_THRESHOLD):
+    check_threshold(threshold, 0, 1)
     with database() as db:
         rows = db.execute("""SELECT c.answer,c.num,c.vector FROM chunks c
                              JOIN answers a ON a.id=c.answer WHERE a.doc=?
@@ -310,26 +322,45 @@ def classify_document(doc, url, report, prototypes=None, threshold=0.01):
         raise ValueError("Сначала векторизуйте опросник.")
     report(0, len(rows))
     if prototypes is None:
-        examples = [*COOPERATION_EXAMPLES[1], *COOPERATION_EXAMPLES[-1]]
-        prototypes = embed(url, examples)
-    midpoint = len(COOPERATION_EXAMPLES[1])
-    # Difference between the two classes' mean cosine similarities.
-    axis = [sum(v[:midpoint])/midpoint - sum(v[midpoint:])/(len(v)-midpoint)
-            for v in zip(*prototypes)]
-    labels = []
+        prototypes = {key: embed(url, texts) for key, texts in EXAMPLES.items()}
+    dimension = len(prototypes["best_response"][0])
+    if any(len(v) != dimension for group in prototypes.values() for v in group):
+        raise ValueError("Изменилась размерность эталонных векторов.")
+    results = []
     for answer, num, blob in rows:
-        if len(blob) != 4 * len(axis):
+        if len(blob) != 4 * dimension:
             raise ValueError("Размерность индекса отличается от размерности модели.")
-        vector = struct.unpack(f"<{len(axis)}f", blob)
-        score = sum(x*y for x,y in zip(vector, axis))
-        vote = 0 if abs(score) <= threshold else (1 if score > 0 else -1)
-        labels.append((answer, num, vote, score, threshold))
+        vector = struct.unpack(f"<{dimension}f", blob)
+        scores = []
+        for key in EXAMPLES:
+            best = max(sum(x*y for x,y in zip(vector, v)) for v in prototypes[key])
+            scores.append(max(-1, min(1, best)))
+        results.append((answer, num, *scores, threshold))
     with database() as db:
-        db.executemany("""INSERT INTO chunk_labels(answer,num,label,margin,threshold)
-                          VALUES(?,?,?,?,?) ON CONFLICT(answer,num) DO UPDATE SET
-                          label=excluded.label,margin=excluded.margin,threshold=excluded.threshold""", labels)
+        db.executemany("""INSERT OR REPLACE INTO reasoning
+                          (answer,num,best_response,nash,pareto,threshold)
+                          VALUES(?,?,?,?,?,?)""", results)
     report(len(rows), len(rows))
     return prototypes
+
+
+def answer_basis(chunks):
+    if not chunks or any(c["basis"] is None for c in chunks):
+        return None
+    # Split each overlap at its midpoint so every covered character counts once.
+    totals = dict.fromkeys(DIRECTIONS, 0.0)
+    left = chunks[0]["start"]
+    for i, chunk in enumerate(chunks):
+        right = chunk["stop"]
+        if i+1 < len(chunks):
+            next_start = chunks[i+1]["start"]
+            right = min(right, (right + next_start) // 2)
+        length = right - max(left, chunk["start"])
+        for key in DIRECTIONS:
+            totals[key] += length * chunk["basis"][key]
+        left = right
+    total = sum(totals.values())
+    return {key: value / total for key, value in totals.items()}
 
 
 def classification(doc):
@@ -338,10 +369,10 @@ def classification(doc):
         if not name:
             raise ValueError("Опросник не найден.")
         rows = db.execute("""
-            SELECT a.id,a.pos,a.label,a.question,c.num,c.start,c.stop,cl.label AS vote,
-                   cl.margin,cl.threshold
+            SELECT a.id,a.pos,a.label,a.question,c.num,c.start,c.stop,
+                   r.best_response,r.nash,r.pareto,r.threshold
             FROM answers a LEFT JOIN chunks c ON a.id=c.answer
-            LEFT JOIN chunk_labels cl ON cl.answer=c.answer AND cl.num=c.num
+            LEFT JOIN reasoning r ON r.answer=c.answer AND r.num=c.num
             WHERE a.doc=? ORDER BY a.pos,c.num""", (doc,))
         answers = {}
         threshold = None
@@ -350,10 +381,12 @@ def classification(doc):
             item = answers.setdefault(row["id"], dict(id=row["id"], pos=row["pos"],
                                       label=row["label"], question=row["question"], chunks=[]))
             if row["num"] is not None:
-                item["chunks"].append({key: row[key] for key in ("num","start","stop","vote","margin")})
+                scores = {key: row[key] for key in EXAMPLES}
+                basis = distribute(scores, threshold) if threshold is not None else None
+                item["chunks"].append(dict(num=row["num"], start=row["start"], stop=row["stop"],
+                                           scores=scores, basis=basis))
     for item in answers.values():
-        votes = [c["vote"] for c in item["chunks"]]
-        item["score"] = sum(votes) if votes and None not in votes else None
+        item["basis"] = answer_basis(item["chunks"])
     return dict(name=name[0], answers=list(answers.values()), threshold=threshold)
 
 
